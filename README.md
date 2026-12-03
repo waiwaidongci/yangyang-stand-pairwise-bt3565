@@ -14,7 +14,7 @@ curl --fail http://127.0.0.1:18308/api/workflow
 
 直接访问 API 使用端口 19308，通过网关使用 18308，PostgreSQL 映射至 17808。所有对外端口绑定到回环地址。`/openapi.json` 提供请求与响应结构。Redis、PostgreSQL、API、后台作业和 Nginx 网关各自带健康检查。
 
-首次启动会按 `SEED_DEMO=true` 准备 `huisheng-stand-comparisons-S12.csv` 的合成观测及三种角色。可在容器里执行 `docker compose exec -T backend python -m scripts.seed_demo` 重跑装载。密码 `Local-stand-2026!` 仅供本地演示。非演示部署应设置独立的 `JWT_SECRET` 和 `POSTGRES_PASSWORD`，禁用 `SEED_DEMO`，并按部署环境配置 TLS。手工清理使用 `docker compose down`。只有明确要清除本地数据时才加 `-v`。
+首次启动会按 `SEED_DEMO=true` 准备 `huisheng-stand-comparisons-S12.csv` 的合成观测、三种角色，以及 `stand-07` 的验收演示数据（维修记录、验收单与两轮比票，可直接 `evaluate`）。可在容器里执行 `docker compose exec -T backend python -m scripts.seed_demo` 重跑装载。密码 `Local-stand-2026!` 仅供本地演示。非演示部署应设置独立的 `JWT_SECRET` 和 `POSTGRES_PASSWORD`，禁用 `SEED_DEMO`，并按部署环境配置 TLS。手工清理使用 `docker compose down`。只有明确要清除本地数据时才加 `-v`。
 
 | 用户 | 角色权限 |
 |---|---|
@@ -55,6 +55,18 @@ Bradley–Terry 用两个谱架的系数差经 Logistic 链接得到先修概率
 
 设备管理员审批后以当班维修位数 `capacity` 获取清单。各声部内部按模型优先级和排练临近程度排序，按声部轮流放出工单，避免单个声部占满席位。容量为五时，若各声部有货，前四席应覆盖四声部；零席仍回传待修和待复比编号。
 
+## 修后验收与归还
+
+谱架修完后进入验收流程：`POST /api/repair-events` 登记维修（`stand_id`、`repaired_at`，同一谱架同一时刻重复登记返回同一记录），再 `POST /api/acceptance-cases` 以 `repair_id` 立案。分析员经 `POST /api/acceptance-cases/{id}/tickets` 录入修前（`pre`）与修后（`post`）两轮比票：每张比票是被修谱架与一件参照架的成对判断，`stand_first` 为 1 表示被修谱架更应先修。修前比票须早于维修时刻、修后比票须晚于维修时刻；同（轮次、参照架、志愿者、时刻）的比票重复提交自动去重。
+
+`POST /api/acceptance-cases/{id}/evaluate` 用修前修后都比过、且两轮之间没有维修记录的同一组参照架拟合 Bradley–Terry 优先度（参照架至少 3 件、每轮比票至少 4 张，收缩沿用 `shrinkage` 默认值）。降幅 = 修前概率 − 修后概率，达到验收线 0.25 才准归还；通过后 `POST /api/acceptance-cases/{id}/return` 登记归还声部与签收人。验收线等约束见 `/api/workflow` 的 `acceptance_rule`。
+
+晚到的维修记录若证实某参照架在两次比票之间修过，登记该记录时系统先把受影响且已通过验收的验收单暂停归还（`paused`）；`POST /api/acceptance-cases/{id}/recalculate` 剔掉该架重算：达标则恢复原状态，重算不过则已归还的转为追回（`recalled`），未归还的退回 `assessing`。声部已领的保留签收记录。
+
+追回后补录合格比票，`POST /api/acceptance-cases/{id}/revoke` 重算达标可撤销追回；声部交回谱架用 `POST /api/acceptance-cases/{id}/handback`，已交回的须重新验收。交回与撤销并发时以先确认为准，后到请求收到 409。
+
+`GET /api/acceptance-cases/{id}/evaluations` 回读历次验收的参照架、排除项与降幅；`GET /api/acceptance-cases`、`GET /api/repair-events` 支持按状态与谱架过滤。
+
 ## 观测与算法
 
 每行均需提供批次内唯一的 `id`。范围、参数默认值和错误由 `/api/workflow` 与 API 共同约束。
@@ -73,7 +85,7 @@ Bradley–Terry 用两个谱架的系数差经 Logistic 链接得到先修概率
 
 ## 源码
 
-- `backend/src/domain/` 定义观测、算法、复核门槛和样本。
+- `backend/src/domain/` 定义观测、算法、复核门槛、修后验收和样本。
 - `backend/src/routes/`、`schemas/`、`services/`、`models/` 分别处理 HTTP、数据结构、业务和查询。
 - `backend/src/worker.py` 执行后台任务。PostgreSQL 保存队列和领取租约，Redis 加速唤醒并执行请求配额。
 - `backend/migrations/` 保存数据库约束。角色、作业状态及审核枚举同时见 `backend/src/enums.py`。

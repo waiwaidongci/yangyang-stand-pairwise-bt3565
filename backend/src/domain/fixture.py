@@ -1,7 +1,19 @@
 """Fixed synthetic pair choices and the current music-stand rehearsal schedule."""
 
+from datetime import datetime, timedelta, timezone
+from uuid import NAMESPACE_URL, uuid5
+
 import numpy as np
 from scipy.special import expit
+
+DEMO_REPAIR_STAND = "stand-07"
+DEMO_REPAIRED_AT = datetime(2026, 11, 20, 18, 0, tzinfo=timezone.utc)
+DEMO_REFERENCES = ("stand-01", "stand-02", "stand-03", "stand-09")
+DEMO_VOTERS = ("vol-a", "vol-b", "vol-c")
+DEMO_ROUND_BASES = {
+    "pre": datetime(2026, 11, 18, 19, 0, tzinfo=timezone.utc),
+    "post": datetime(2026, 11, 22, 19, 0, tzinfo=timezone.utc),
+}
 
 
 def sample_rows():
@@ -27,4 +39,22 @@ def sample_rows():
             "right_stand": right_stand, "right_section": right_section, "right_rehearsal_hours": right_hours,
             "left_first": int(rng.random() < expit(strengths[left] - strengths[right])),
         })
+    return rows
+
+
+def acceptance_ticket_rows(slug, case_id):
+    """Deterministic pre/post repair comparison tickets for the demo acceptance case."""
+    rows = []
+    for i, reference in enumerate(DEMO_REFERENCES):
+        for j, voter in enumerate(DEMO_VOTERS):
+            for phase, base in DEMO_ROUND_BASES.items():
+                if phase == "pre":
+                    stand_first = 0 if (i + j) % 4 == 3 else 1
+                else:
+                    stand_first = 1 if (i + j) % 4 == 0 and (i, j) != (0, 0) else 0
+                rows.append((
+                    uuid5(NAMESPACE_URL, f"https://{slug}/ticket/{phase}/{reference}/{voter}"),
+                    case_id, phase, reference, stand_first, voter,
+                    base + timedelta(minutes=5 * (i * len(DEMO_VOTERS) + j)),
+                ))
     return rows
